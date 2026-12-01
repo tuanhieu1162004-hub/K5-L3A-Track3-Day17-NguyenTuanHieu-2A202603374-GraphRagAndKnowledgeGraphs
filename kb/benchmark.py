@@ -36,15 +36,20 @@ def _systems() -> dict:
 
 
 def load_questions() -> list[dict]:
-    return json.loads((config.DATA / "questions.json").read_text())
+    return json.loads((config.DATA / "questions.json").read_text(encoding="utf-8"))
 
 
 # --------------------------------------------------------------------------- metrics
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
-    # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    if not gold:
+        return None
+
+    pages_set = set(pages)
+    gold_set = set(gold)
+
+    return len(pages_set & gold_set) / len(gold_set)
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -64,8 +69,46 @@ def judge(q: dict, answer: str) -> dict:
     """LLM-as-judge on the strong tier. Returns {"score": float in {0, 0.5, 1}, "reason": str}.
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
-    # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    if q["type"] == "unanswerable" and ABSTAIN in answer.lower():
+        return {
+            "score": 1.0,
+            "reason": "Correct abstention."
+        }
+
+    prompt = (
+        f"Question:\n{q['question']}\n\n"
+        f"Reference answer:\n{q['expected']}\n\n"
+        f"Candidate answer:\n{answer}"
+    )
+
+    response = llm.chat(
+        prompt,
+        system=JUDGE_SYSTEM,
+        tier="strong"
+    )
+
+    result = llm.parse_json(response, default={})
+
+    if not isinstance(result, dict):
+        result = {}
+
+    score = result.get("score")
+
+    if type(score) not in (int, float):
+        return {
+            "score": 0.0,
+            "reason": "Invalid or missing score."
+        }
+
+    score = min(
+        (0.0, 0.5, 1.0),
+        key=lambda x: abs(x - score)
+    )
+
+    return {
+        "score": score,
+        "reason": str(result.get("reason") or "")
+    }
 
 
 # --------------------------------------------------------------------------- run
@@ -108,7 +151,7 @@ def run(systems: list[str], ids: list[str] | None = None) -> None:
     print(f"{len(jobs)} runs to do ({len(done)} already in {RESULTS.name}), {config.WORKERS} workers")
     with RESULTS.open("a") as f:
         for i, row in enumerate(llm.imap(lambda job: run_one(job[0], table[job[0]], job[1]), jobs), 1):
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.write(json.dumps(row) + "\n")
             f.flush()
             print(f"  [{i}/{len(jobs)}] {row['system']:11s} {row['id']} score={row['score']} "
                   f"recall={row['recall']} {row['latency_s']}s" + (f"  ERROR {row['error']}" if row["error"] else ""))
@@ -189,7 +232,7 @@ def report() -> str:
               "indexing cost is priced when the index is built. "
               "Latency = max(wall time, recorded LLM time): cache hits replay the original call latency."]
     text = "\n".join(lines) + "\n"
-    REPORT.write_text(text)
+    REPORT.write_text(text, encoding="utf-8")
     return text
 
 
